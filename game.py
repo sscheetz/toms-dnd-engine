@@ -2,11 +2,31 @@ import random
 import os
 import pickle
 
+# ==========================================
+# CONFIGURATION & ASCII ART
+# ==========================================
+
 SAVE_FILE = "stygian_save.pkl"
+
+BANNER = r"""
+  _________ __               .__               
+ /   _____//  |_ ___.__. ____|__|____    ____  
+ \_____  \\   __<   |  |/ ___\  \__  \  /    \ 
+ /        \|  |  \___  / /_/  >  |/ __ \|   |  \
+/_______  /|__|  / ____\___  /|__(____  /___|  /
+        \/       \/   /_____/         \/     \/ 
+             .____    ._____.                               
+             |    |   |__\_ |______________ _______ ___.__.
+             |    |   |  || __ \_  __ \__  \\_  __ <   |  |
+             |    |___|  || \_\ \  | \// __ \|  | \/\___  |
+             |_______ \__||___  /__|  (____  /__|   / ____|
+                     \/       \/           \/       \/     
+"""
 
 # ==========================================
 # GAME DATA TABLES
 # ==========================================
+
 LOCATIONS = {
     1: "Entrance Foyer", 2: "Catalogue of Contents", 3: "Help Desk", 4: "Reading Lounge",
     5: "Chained Lectern", 6: "Display Case", 7: "Ink Vats", 8: "Map Gallery",
@@ -62,8 +82,8 @@ class Room:
     """Represents a generated room at a specific depth."""
     def __init__(self, depth: int):
         self.depth = depth
-        self.location = self._roll_table(LOCATIONS, depth)
-        self.detail = self._roll_table(DETAILS, depth)
+        self.location = self._roll_table(LOCATIONS)
+        self.detail = self._roll_table(DETAILS)
         self.event_history = [] 
         
         # Roll the initial event upon entering the room
@@ -71,7 +91,7 @@ class Room:
 
     def roll_event(self):
         """Rolls a new event and appends it to the room's history."""
-        # Dynamically pick a random event from the EVENTS dictionary values
+        # Dynamically pick a random event from the EVENTS dictionary keys
         event_key = random.choice(list(EVENTS.keys()))
         event_data = EVENTS[event_key]
         
@@ -82,33 +102,29 @@ class Room:
         
         # Resolve Encounters based on event data
         if event_data["encounter"] == "visitor":
-            event_entry["encounter"] = f"Visitor: {self._roll_table(VISITORS, self.depth)}"
+            event_entry["encounter"] = f"Visitor: {self._roll_table(VISITORS)}"
         elif event_data["encounter"] == "intruder":
-            event_entry["encounter"] = f"Intruder: {self._roll_table(INTRUDERS, self.depth)}"
+            event_entry["encounter"] = f"Intruder: {self._roll_table(INTRUDERS)}"
             
         self.event_history.append(event_entry)
 
-    def _roll_table(self, table: dict, depth: int) -> str:
+    def _roll_table(self, table: dict) -> str:
         """Picks a random element from the table, giving equal chance to all entries."""
-        # The depth parameter is kept in the signature so we don't have to change 
-        # the calls, but it is no longer used for the math.
         return random.choice(list(table.values()))
         
     def get_abbreviated_summary(self):
         """Returns a string of the room's current state for the map."""
-        def truncate(text, length=12):
+        def truncate(text, length=15):
             return text[:length] + ".." if len(text) > length else text
             
-        loc_abbr = truncate(self.location, 15)
-        det_abbr = truncate(self.detail, 12)
+        loc_abbr = truncate(self.location, 17)
+        det_abbr = truncate(self.detail, 14)
         
         latest_event = self.event_history[-1]
-        
-        # Events and Encounters are no longer truncated
         evt_str = latest_event["desc"]
         enc_str = latest_event["encounter"] if latest_event["encounter"] else "None"
             
-        return f"{loc_abbr:<17} | {det_abbr:<14} | Evt: {evt_str} | Enc: {enc_str}"
+        return f"{loc_abbr:<19} | {det_abbr:<16} | Evt: {evt_str} | Enc: {enc_str}"
 
     def __str__(self):
         output = f"\n--- ROOM AT LAYER {self.depth} ---\n"
@@ -152,18 +168,18 @@ class Game:
 
     def print_map(self):
         """Prints the abbreviated map."""
-        print("="*85)
+        print("="*120)
         print(" DUNGEON MAP ")
-        print("="*85)
+        print("="*120)
         for d in sorted(self.map.keys()):
             indicator = ">>" if d == self.depth else "  "
             room_summary = self.map[d].get_abbreviated_summary()
             print(f"{indicator} Lvl {d:02d}: {room_summary}")
-        print("="*85)
+        print("="*120)
 
     def play(self):
         self.clear_screen()
-        print("Welcome to the Stygian Library Generator!\n")
+        print(BANNER)
         
         # Check for existing save file
         if os.path.exists(SAVE_FILE):
@@ -177,24 +193,31 @@ class Game:
                 self.save_game()
         else:
             # First time startup
+            print("Welcome to the Stygian Library! Starting a new journey...\n")
+            input("Press Enter to begin...")
             self.map[self.depth] = Room(self.depth)
             self.save_game()
 
         self.clear_screen()
         
         while True:
+            # Print the status message from the previous action
             if self.status_message:
                 print(self.status_message)
                 self.status_message = ""
 
+            # Always display map at the top
             self.print_map()
 
+            # Show current room
             current_room = self.map[self.depth]
             print(current_room)
             
+            # Get user action
             print("\nOptions: [D]own a layer | [U]p a layer | [S]tay (trigger new event) | [Q]uit")
             choice = input("What would you like to do? ").strip().upper()
             
+            # Clear screen immediately after receiving input
             self.clear_screen()
             
             if choice == 'D':
