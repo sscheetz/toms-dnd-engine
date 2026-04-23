@@ -143,6 +143,7 @@ class Game:
     """Manages the state, map, and game loop."""
     def __init__(self):
         self.depth = 0
+        self.room_idx = 0
         self.map = {}
         self.status_message = ""
 
@@ -151,6 +152,7 @@ class Game:
         with open(SAVE_FILE, "wb") as f:
             game_state = {
                 "depth": self.depth,
+                "room_idx": self.room_idx,
                 "map": self.map
             }
             pickle.dump(game_state, f)
@@ -159,23 +161,48 @@ class Game:
         """Deserializes the game state from a local file."""
         with open(SAVE_FILE, "rb") as f:
             game_state = pickle.load(f)
-            self.depth = game_state["depth"]
-            self.map = game_state["map"]
+            self.depth = game_state.get("depth", 0)
+            self.room_idx = game_state.get("room_idx", 0)
+            self.map = game_state.get("map", {})
 
     def clear_screen(self):
         """Clears the terminal screen."""
         os.system('cls' if os.name == 'nt' else 'clear')
 
     def print_map(self):
-        """Prints the abbreviated map."""
+        """Prints the multi-room abbreviated map."""
         print("="*120)
         print(" DUNGEON MAP ")
         print("="*120)
         for d in sorted(self.map.keys()):
-            indicator = ">>" if d == self.depth else "  "
-            room_summary = self.map[d].get_abbreviated_summary()
-            print(f"{indicator} Lvl {d:02d}: {room_summary}")
+            print(f"Lvl {d:02d}:")
+            for i, room in enumerate(self.map[d]):
+                # Highlight the exact room the player is in
+                indicator = ">>" if (d == self.depth and i == self.room_idx) else "  "
+                room_summary = room.get_abbreviated_summary()
+                print(f"  {indicator} [{i+1}] {room_summary}")
         print("="*120)
+
+    def _select_room(self):
+        """Prompts the user to select a room on the current layer if there are multiple."""
+        rooms = self.map[self.depth]
+        if len(rooms) == 1:
+            self.room_idx = 0
+            return
+        
+        while True:
+            print(f"\nAvailable rooms on Layer {self.depth}:")
+            for i, r in enumerate(rooms):
+                print(f"  [{i+1}] {r.location}")
+                
+            choice = input(f"\nWhich room do you enter? (1-{len(rooms)}): ").strip()
+            
+            if choice.isdigit() and 1 <= int(choice) <= len(rooms):
+                self.room_idx = int(choice) - 1
+                self.status_message = f"=> You enter the {rooms[self.room_idx].location}.\n"
+                break
+            else:
+                print("Invalid choice. Please select a valid room number.")
 
     def play(self):
         self.clear_screen()
@@ -189,13 +216,14 @@ class Game:
                 self.status_message = "=> Game loaded successfully.\n"
             else:
                 self.status_message = "=> Starting a new game...\n"
-                self.map[self.depth] = Room(self.depth)
+                # Layer 0 starts with 1 room (entrance)
+                self.map[self.depth] = [Room(self.depth)]
                 self.save_game()
         else:
             # First time startup
-            print("Welcome to the Stygian Library! Starting a new journey...\n")
+            print("Welcome to the Stygian Library Generator! Starting a new journey...\n")
             input("Press Enter to begin...")
-            self.map[self.depth] = Room(self.depth)
+            self.map[self.depth] = [Room(self.depth)]
             self.save_game()
 
         self.clear_screen()
@@ -210,7 +238,7 @@ class Game:
             self.print_map()
 
             # Show current room
-            current_room = self.map[self.depth]
+            current_room = self.map[self.depth][self.room_idx]
             print(current_room)
             
             # Get user action
@@ -223,16 +251,25 @@ class Game:
             if choice == 'D':
                 self.depth += 1
                 if self.depth not in self.map:
-                    self.map[self.depth] = Room(self.depth)
-                    self.status_message = f"=> You descend deeper into a new room at layer {self.depth}...\n"
+                    num_rooms = random.randint(1, 3)
+                    self.map[self.depth] = [Room(self.depth) for _ in range(num_rooms)]
+                    print(f"=> You descend deeper. Layer {self.depth} branches into {num_rooms} paths...")
                 else:
-                    self.status_message = f"=> You descend to a previously explored room at layer {self.depth}...\n"
+                    print(f"=> You descend to the previously explored Layer {self.depth}...")
+                
+                # Force player to pick which room to enter
+                self._select_room()
+                self.clear_screen()
                 self.save_game()
                     
             elif choice == 'U':
                 if self.depth > 0:
                     self.depth -= 1
-                    self.status_message = f"=> You ascend back up to layer {self.depth}...\n"
+                    print(f"=> You ascend back up to Layer {self.depth}...")
+                    
+                    # Force player to pick which room to enter
+                    self._select_room()
+                    self.clear_screen()
                     self.save_game()
                 else:
                     self.status_message = "=> You are at layer 0. You cannot go up any further!\n"
