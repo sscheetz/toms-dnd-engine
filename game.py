@@ -79,9 +79,11 @@ EVENTS = {
 # ==========================================
 
 class Room:
-    """Represents a generated room at a specific depth."""
-    def __init__(self, depth: int):
+    """Represents a generated room acting as a node in the dungeon tree."""
+    def __init__(self, depth: int, parent=None):
         self.depth = depth
+        self.parent = parent
+        self.children = []  # Will hold the branches going down from this specific room
         self.location = self._roll_table(LOCATIONS)
         self.detail = self._roll_table(DETAILS)
         self.event_history = [] 
@@ -91,7 +93,6 @@ class Room:
 
     def roll_event(self):
         """Rolls a new event and appends it to the room's history."""
-        # Dynamically pick a random event from the EVENTS dictionary keys
         event_key = random.choice(list(EVENTS.keys()))
         event_data = EVENTS[event_key]
         
@@ -140,20 +141,18 @@ class Room:
 
 
 class Game:
-    """Manages the state, map, and game loop."""
+    """Manages the state, map tree, and game loop."""
     def __init__(self):
-        self.depth = 0
-        self.room_idx = 0
-        self.map = {}
+        self.root_room = None
+        self.current_room = None
         self.status_message = ""
 
     def save_game(self):
         """Serializes the current game state to a local file."""
         with open(SAVE_FILE, "wb") as f:
             game_state = {
-                "depth": self.depth,
-                "room_idx": self.room_idx,
-                "map": self.map
+                "root_room": self.root_room,
+                "current_room": self.current_room
             }
             pickle.dump(game_state, f)
 
@@ -161,48 +160,243 @@ class Game:
         """Deserializes the game state from a local file."""
         with open(SAVE_FILE, "rb") as f:
             game_state = pickle.load(f)
-            self.depth = game_state.get("depth", 0)
-            self.room_idx = game_state.get("room_idx", 0)
-            self.map = game_state.get("map", {})
+            self.root_room = game_state["root_room"]
+            self.current_room = game_state["current_room"]
 
     def clear_screen(self):
         """Clears the terminal screen."""
         os.system('cls' if os.name == 'nt' else 'clear')
 
     def print_map(self):
-        """Prints the multi-room abbreviated map."""
+        """Prints the map as a top-down tree, dynamically collapsing branches to fit the screen."""
         print("="*120)
-        print(" DUNGEON MAP ")
-        print("="*120)
-        for d in sorted(self.map.keys()):
-            print(f"Lvl {d:02d}:")
-            for i, room in enumerate(self.map[d]):
-                # Highlight the exact room the player is in
-                indicator = ">>" if (d == self.depth and i == self.room_idx) else "  "
-                room_summary = room.get_abbreviated_summary()
-                print(f"  {indicator} [{i+1}] {room_summary}")
+        print(" DUNGEON TREE MAP ")
         print("="*120)
 
-    def _select_room(self):
-        """Prompts the user to select a room on the current layer if there are multiple."""
-        rooms = self.map[self.depth]
-        if len(rooms) == 1:
-            self.room_idx = 0
+        if not self.root_room:
+            return
+
+        # 1. Assign sequential IDs globally
+        room_ids = {}
+        rooms_by_depth = {}
+        queue = [self.root_room]
+        current_id = 0
+        
+        while queue:
+            node = queue.pop(0)
+            room_ids[node] = current_id
+            
+            if node.depth not in rooms_by_depth:
+                rooms_by_depth[node.depth] = []
+            rooms_by_depth[node.depth].append(node)
+            
+            current_id += 1
+            for child in node.children:
+                queue.append(child)
+
+        # 2. Calculate tree distances from the current room for smart pruning
+        distances = {self.current_room: 0}
+        q = [self.current_room]
+        while q:
+            curr = q.pop(0)
+            neighbors = list(curr.children)
+            if curr.parent:
+                neighbors.append(curr.parent)
+            for n in neighbors:
+                if n not in distances:
+                    distances[n] = distances[curr] + 1
+                    q.append(n)
+
+        # Active path from root to current room (must always remain expanded)
+        active_path = set()
+        curr = self.current_room
+        while curr:
+            active_path.add(curr)
+            curr = curr.parent
+
+        # 3. Dynamic build function that respects a visibility radius
+        def build_tree_with_radius(radius):
+            visible_nodes = set()
+
+            def build_tree_lines(node):
+                visible_nodes.add(node)
+                prefix = ">>" if node is self.current_room else ""
+                loc_abbr = node.location[:3].strip().capitalize()
+                
+                # Expand if it's on the active path OR within the 'radius' from current room
+                is_expanded = (node in active_path) or (distances.get(node, 999) < radius)
+                is_collapsed = bool(node.children) and not is_expanded
+                
+                collapse_marker = "+" if is_collapsed else ""
+                node_str = f"{prefix}[{room_ids[node]}:{loc_abbr}]{collapse_marker}"
+
+                if not node.children or is_collapsed:
+                    return [node_str], len(node_str) // 2
+
+                child_blocks = []
+                for child in node.children:
+                    child_blocks.append(build_tree_lines(child))
+
+                merged_lines = []
+                current_x = 0
+                adjusted_centers = []
+                padding = 2
+
+                max_h = max(len(lines) for lines, _ in child_blocks)
+
+                for lines, center in child_blocks:
+                    w = len(lines[0])
+                    adjusted_centers.append(current_x + center)
+                    for i in range(max_h):
+                        line_content = lines[i] if i < len(lines) else " " * w
+                        if len(merged_lines) <= i:
+                            merged_lines.append(line_content)
+                        else:
+                            merged_lines[i] += (" " * padding) + line_content
+                    current_x += w + padding
+
+                current_x -= padding
+
+                first_c = adjusted_centers[0]
+                last_c = adjusted_centers[-1]
+                parent_center = (first_c + last_c) // 2
+
+                w_parent = len(node_str)
+                parent_left = parent_center - w_parent // 2
+                parent_right = parent_left + w_parent
+
+                if parent_left < 0:
+                    shift = -parent_left
+                    parent_center += shift
+                    first_c += shift
+                    last_c += shift
+                    for i in range(len(adjusted_centers)): 
+                        adjusted_centers[i] += shift
+                    current_x += shift
+                    merged_lines = [(" " * shift) + line for line in merged_lines]
+
+                if parent_right > current_x:
+                    current_x = parent_right
+
+                branch_line = [" "] * current_x
+                if len(adjusted_centers) == 1:
+                    branch_line[adjusted_centers[0]] = "│"
+                else:
+                    for i in range(first_c, last_c + 1):
+                        branch_line[i] = "─"
+                    branch_line[first_c] = "┌"
+                    branch_line[last_c] = "┐"
+                    for c in adjusted_centers[1:-1]:
+                        branch_line[c] = "┬"
+
+                    if branch_line[parent_center] == "─":
+                        branch_line[parent_center] = "┴"
+                    elif branch_line[parent_center] == "┬":
+                        branch_line[parent_center] = "┼"
+                    elif branch_line[parent_center] == "┌":
+                        branch_line[parent_center] = "├"
+                    elif branch_line[parent_center] == "┐":
+                        branch_line[parent_center] = "┤"
+
+                branch_line_str = "".join(branch_line).rstrip()
+                if len(branch_line_str) < current_x:
+                    branch_line_str += " " * (current_x - len(branch_line_str))
+
+                parent_line = [" "] * current_x
+                p_start = parent_center - w_parent // 2
+                for i, char in enumerate(node_str):
+                    parent_line[p_start + i] = char
+                parent_line_str = "".join(parent_line)
+
+                padded_merged = []
+                for line in merged_lines:
+                    if len(line) < current_x:
+                        padded_merged.append(line + " " * (current_x - len(line)))
+                    else:
+                        padded_merged.append(line)
+
+                return [parent_line_str, branch_line_str] + padded_merged, parent_center
+            
+            lines, _ = build_tree_lines(self.root_room)
+            return lines, visible_nodes
+
+        # 4. Find the maximum radius that fits in the terminal width (118 characters)
+        max_possible_dist = max(distances.values()) if distances else 0
+        best_lines = []
+        best_visible = set()
+        
+        # Start at max distance and shrink until the width drops below 118
+        for radius in range(max_possible_dist + 1, -1, -1):
+            lines, visible_nodes = build_tree_with_radius(radius)
+            max_width = max((len(l) for l in lines), default=0)
+            if max_width <= 118 or radius == 0:
+                best_lines = lines
+                best_visible = visible_nodes
+                break
+
+        # 5. Generate and print the visual tree
+        print("TREE STRUCTURE (+ indicates collapsed branch):\n")
+        for line in best_lines:
+            if len(line) < 120:
+                print(line.center(120))
+            else:
+                print(line)
+
+        # 6. Print the Room Legend (Only for visible nodes)
+        print("\nVISIBLE ROOM LEGEND:")
+        max_depth = max(rooms_by_depth.keys())
+        for d in range(max_depth + 1):
+            for node in rooms_by_depth[d]:
+                if node in best_visible:
+                    indicator = ">>" if node is self.current_room else "  "
+                    print(f"{indicator} [{room_ids[node]:02d}] Lvl {node.depth:02d}: {node.get_abbreviated_summary()}")
+        
+        print("="*120)
+
+    def _render_node(self, room, prefix="", is_last=True, is_root=True):
+        """Recursively renders a node and its children with ASCII tree formatting."""
+        indicator = ">>" if room is self.current_room else "  "
+        room_summary = room.get_abbreviated_summary()
+        
+        # Determine the connector based on whether it's the root or a child
+        if is_root:
+            print(f"{indicator} Lvl {room.depth:02d}: {room_summary}")
+        else:
+            connector = "└── " if is_last else "├── "
+            print(f"{prefix}{connector}{indicator} Lvl {room.depth:02d}: {room_summary}")
+        
+        # Prepare the prefix for the next level down
+        if not is_root:
+            new_prefix = prefix + ("    " if is_last else "│   ")
+        else:
+            new_prefix = prefix
+            
+        # Iterate over children and recursively call
+        for i, child in enumerate(room.children):
+            is_last_child = (i == len(room.children) - 1)
+            self._render_node(child, new_prefix, is_last_child, is_root=False)
+
+    def _select_child_room(self):
+        """Prompts the user to select which branch to take down."""
+        children = self.current_room.children
+        if len(children) == 1:
+            self.current_room = children[0]
+            self.status_message = f"=> You proceed down the only path into the {self.current_room.location}.\n"
             return
         
         while True:
-            print(f"\nAvailable rooms on Layer {self.depth}:")
-            for i, r in enumerate(rooms):
-                print(f"  [{i+1}] {r.location}")
+            print("\nPaths branching deeper from here:")
+            for i, r in enumerate(children):
+                print(f"  [{i+1}] {r.get_abbreviated_summary()}")
                 
-            choice = input(f"\nWhich room do you enter? (1-{len(rooms)}): ").strip()
+            choice = input(f"\nWhich path do you take? (1-{len(children)}): ").strip()
             
-            if choice.isdigit() and 1 <= int(choice) <= len(rooms):
-                self.room_idx = int(choice) - 1
-                self.status_message = f"=> You enter the {rooms[self.room_idx].location}.\n"
+            if choice.isdigit() and 1 <= int(choice) <= len(children):
+                self.current_room = children[int(choice) - 1]
+                self.status_message = f"=> You head down branch {choice} into the {self.current_room.location}.\n"
                 break
             else:
-                print("Invalid choice. Please select a valid room number.")
+                print("Invalid choice. Please select a valid path number.")
 
     def play(self):
         self.clear_screen()
@@ -216,14 +410,15 @@ class Game:
                 self.status_message = "=> Game loaded successfully.\n"
             else:
                 self.status_message = "=> Starting a new game...\n"
-                # Layer 0 starts with 1 room (entrance)
-                self.map[self.depth] = [Room(self.depth)]
+                self.root_room = Room(0)
+                self.current_room = self.root_room
                 self.save_game()
         else:
             # First time startup
             print("Welcome to the Stygian Library Generator! Starting a new journey...\n")
             input("Press Enter to begin...")
-            self.map[self.depth] = [Room(self.depth)]
+            self.root_room = Room(0)
+            self.current_room = self.root_room
             self.save_game()
 
         self.clear_screen()
@@ -238,8 +433,7 @@ class Game:
             self.print_map()
 
             # Show current room
-            current_room = self.map[self.depth][self.room_idx]
-            print(current_room)
+            print(self.current_room)
             
             # Get user action
             print("\nOptions: [D]own a layer | [U]p a layer | [S]tay (trigger new event) | [Q]uit")
@@ -249,34 +443,30 @@ class Game:
             self.clear_screen()
             
             if choice == 'D':
-                self.depth += 1
-                if self.depth not in self.map:
-                    num_rooms = random.randint(1, 3)
-                    self.map[self.depth] = [Room(self.depth) for _ in range(num_rooms)]
-                    print(f"=> You descend deeper. Layer {self.depth} branches into {num_rooms} paths...")
+                # If we haven't explored down from this specific room yet, generate branches
+                if not self.current_room.children:
+                    num_branches = random.randint(1, 3)
+                    self.current_room.children = [Room(self.current_room.depth + 1, parent=self.current_room) for _ in range(num_branches)]
+                    print(f"=> You find {num_branches} new paths leading deeper from this room...")
                 else:
-                    print(f"=> You descend to the previously explored Layer {self.depth}...")
+                    print(f"=> You look at the paths you previously discovered leading deeper...")
                 
-                # Force player to pick which room to enter
-                self._select_room()
+                # Force player to pick which branch to enter
+                self._select_child_room()
                 self.clear_screen()
                 self.save_game()
                     
             elif choice == 'U':
-                if self.depth > 0:
-                    self.depth -= 1
-                    print(f"=> You ascend back up to Layer {self.depth}...")
-                    
-                    # Force player to pick which room to enter
-                    self._select_room()
-                    self.clear_screen()
+                if self.current_room.parent is not None:
+                    self.current_room = self.current_room.parent
+                    self.status_message = f"=> You retrace your steps up to Layer {self.current_room.depth}...\n"
                     self.save_game()
                 else:
-                    self.status_message = "=> You are at layer 0. You cannot go up any further!\n"
+                    self.status_message = "=> You are at the entrance (Layer 0). You cannot go up any further!\n"
                     
             elif choice == 'S':
-                self.status_message = f"=> You linger in the {current_room.location}... Time passes, and a new event occurs.\n"
-                current_room.roll_event()
+                self.status_message = f"=> You linger in the {self.current_room.location}... Time passes, and a new event occurs.\n"
+                self.current_room.roll_event()
                 self.save_game()
                 
             elif choice == 'Q':
