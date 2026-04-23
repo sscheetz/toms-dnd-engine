@@ -83,12 +83,12 @@ class Room:
     def __init__(self, depth: int, parent=None):
         self.depth = depth
         self.parent = parent
-        self.children = []  # Will hold the branches going down from this specific room
+        self.children = []  
+        self.is_deadend = False  # Track if this room has no way down
         self.location = self._roll_table(LOCATIONS)
         self.detail = self._roll_table(DETAILS)
         self.event_history = [] 
         
-        # Roll the initial event upon entering the room
         self.roll_event()
 
     def roll_event(self):
@@ -131,6 +131,10 @@ class Room:
         output = f"\n--- ROOM AT LAYER {self.depth} ---\n"
         output += f"Location: {self.location}\n"
         output += f"Detail:   {self.detail}\n"
+        
+        if getattr(self, 'is_deadend', False):
+            output += "Status:   *** DEAD END (No paths lead deeper) ***\n"
+            
         output += "Events that have occurred here:\n"
         
         for i, event in enumerate(self.event_history, 1):
@@ -228,7 +232,10 @@ class Game:
                 is_collapsed = bool(node.children) and not is_expanded
                 
                 collapse_marker = "+" if is_collapsed else ""
-                node_str = f"{prefix}[{room_ids[node]}:{loc_abbr}]{collapse_marker}"
+                deadend_marker = "*" if getattr(node, 'is_deadend', False) else ""
+                
+                # Format includes prefix, ID, abbreviation, and any status markers
+                node_str = f"{prefix}[{room_ids[node]}:{loc_abbr}]{collapse_marker}{deadend_marker}"
 
                 if not node.children or is_collapsed:
                     return [node_str], len(node_str) // 2
@@ -263,7 +270,6 @@ class Game:
 
                 w_parent = len(node_str)
                 parent_left = parent_center - w_parent // 2
-                parent_right = parent_left + w_parent
 
                 if parent_left < 0:
                     shift = -parent_left
@@ -274,6 +280,9 @@ class Game:
                         adjusted_centers[i] += shift
                     current_x += shift
                     merged_lines = [(" " * shift) + line for line in merged_lines]
+
+                # Recalculate parent_right AFTER any shifting occurs
+                parent_right = parent_center - (w_parent // 2) + w_parent
 
                 if parent_right > current_x:
                     current_x = parent_right
@@ -335,7 +344,7 @@ class Game:
                 break
 
         # 5. Generate and print the visual tree
-        print("TREE STRUCTURE (+ indicates collapsed branch):\n")
+        print("TREE STRUCTURE (+ = Collapsed Branch, X = Dead End):\n")
         for line in best_lines:
             if len(line) < 120:
                 print(line.center(120))
@@ -346,10 +355,12 @@ class Game:
         print("\nVISIBLE ROOM LEGEND:")
         max_depth = max(rooms_by_depth.keys())
         for d in range(max_depth + 1):
-            for node in rooms_by_depth[d]:
-                if node in best_visible:
-                    indicator = ">>" if node is self.current_room else "  "
-                    print(f"{indicator} [{room_ids[node]:02d}] Lvl {node.depth:02d}: {node.get_abbreviated_summary()}")
+            if d in rooms_by_depth:
+                for node in rooms_by_depth[d]:
+                    if node in best_visible:
+                        indicator = ">>" if node is self.current_room else "  "
+                        dead_str = " *** DEAD END ***" if getattr(node, 'is_deadend', False) else ""
+                        print(f"{indicator} [{room_ids[node]:02d}] Lvl {node.depth:02d}: {node.get_abbreviated_summary()}{dead_str}")
         
         print("="*120)
 
@@ -435,26 +446,61 @@ class Game:
             # Show current room
             print(self.current_room)
             
-            # Get user action
-            print("\nOptions: [D]own a layer | [U]p a layer | [S]tay (trigger new event) | [Q]uit")
+            # Dynamically build user options
+            options = []
+            if not getattr(self.current_room, 'is_deadend', False):
+                options.append("[D]own a layer")
+            options.append("[U]p a layer")
+            options.append("[S]tay (trigger new event)")
+            options.append("[Q]uit")
+            
+            print("\nOptions: " + " | ".join(options))
             choice = input("What would you like to do? ").strip().upper()
             
             # Clear screen immediately after receiving input
             self.clear_screen()
             
             if choice == 'D':
-                # If we haven't explored down from this specific room yet, generate branches
-                if not self.current_room.children:
-                    num_branches = random.randint(1, 3)
-                    self.current_room.children = [Room(self.current_room.depth + 1, parent=self.current_room) for _ in range(num_branches)]
-                    print(f"=> You find {num_branches} new paths leading deeper from this room...")
+                if getattr(self.current_room, 'is_deadend', False):
+                    self.status_message = "=> This room is a dead end. There is no way down from here.\n"
                 else:
-                    print(f"=> You look at the paths you previously discovered leading deeper...")
-                
-                # Force player to pick which branch to enter
-                self._select_child_room()
-                self.clear_screen()
-                self.save_game()
+                    # If we haven't explored down from this specific room yet, generate branches
+                    if not self.current_room.children:
+                        
+                        # 1. Calculate global open frontiers (rooms that aren't dead ends and haven't generated children)
+                        open_frontiers = 0
+                        queue = [self.root_room]
+                        while queue:
+                            node = queue.pop(0)
+                            if not getattr(node, 'is_deadend', False) and not node.children:
+                                open_frontiers += 1
+                            for child in node.children:
+                                queue.append(child)
+
+                        # 2. Generate the new branches
+                        num_branches = random.randint(1, 3)
+                        new_rooms = [Room(self.current_room.depth + 1, parent=self.current_room) for _ in range(num_branches)]
+                        
+                        # Apply a 30% chance for each new room to be a dead end
+                        for r in new_rooms:
+                            if random.random() < 0.30:
+                                r.is_deadend = True
+                        
+                        # 3. Guarantee global traversability
+                        # If ALL new rooms rolled as dead ends, we only intervene if this was the last viable path
+                        if all(r.is_deadend for r in new_rooms):
+                            if open_frontiers <= 1:
+                                random.choice(new_rooms).is_deadend = False
+                            
+                        self.current_room.children = new_rooms
+                        print(f"=> You find {num_branches} new paths leading deeper from this room...")
+                    else:
+                        print(f"=> You look at the paths you previously discovered leading deeper...")
+                    
+                    # Force player to pick which branch to enter
+                    self._select_child_room()
+                    self.clear_screen()
+                    self.save_game()
                     
             elif choice == 'U':
                 if self.current_room.parent is not None:
